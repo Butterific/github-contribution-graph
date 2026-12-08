@@ -26,6 +26,7 @@ mkdir -p cf-dist
 
 for item in \
   index.html \
+  embed.html \
   assets \
   404.html \
   robots.txt \

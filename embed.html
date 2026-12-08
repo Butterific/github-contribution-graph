@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GitHub Contribution Graph</title>
+  <meta name="robots" content="noindex">
+  <!--
+    Embeddable GitHub contribution graph. Self-contained: no external CSS/JS.
+
+    Usage:
+      <iframe src="https://YOUR-DOMAIN/embed.html?login=octocat&theme=midnight"
+              title="GitHub contributions" style="width:100%;border:0" loading="lazy"></iframe>
+
+    Query params:
+      login        GitHub username (required)
+      theme        default | void | slate | midnight | glacier | cyber   (default: default)
+      header       0 to hide the total + avatar row
+      footer       0 to hide the Less/More legend
+      labels       0 to hide month/weekday labels
+      transparent  1 to drop the card background and border
+      radius       cell corner radius in px (default: 2)
+      api          custom data endpoint (must return { user: ... } and send CORS headers)
+      demo         1 to render generated sample data (no network)
+
+    The page posts { type: "ghcg:resize", height, login } to its parent whenever its height changes.
+  -->
+  <style>
+    :root {
+      --bg: #0d1117;
+      --text: #e6edf3;
+      --muted: #848d97;
+      --border: #30363d;
+      --l0: #21262d;
+      --l1: #0e4429;
+      --l2: #006d32;
+      --l3: #26a641;
+      --l4: #39d353;
+      --tip-bg: #6e7681;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+    [data-theme="void"]     { --bg:#000000; --text:#ffffff; --l0:#111111; --border:#333333; }
+    [data-theme="slate"]    { --bg:#141414; --text:#eeeeee; --l0:#222222; --border:#333333; }
+    [data-theme="midnight"] { --bg:#0f1016; --text:#f1f5f9; --l0:#1e202e; --border:#2d2a45; }
+    [data-theme="glacier"]  { --bg:#ffffff; --text:#334155; --muted:#64748b; --l0:#f1f5f9; --border:#e2e8f0; --l1:#9be9a8; --l2:#40c463; --l3:#30a14e; --l4:#216e39; --tip-bg:#334155; }
+    [data-theme="cyber"]    { --bg:#000000; --text:#00ff41; --muted:#00b32d; --l0:#001a00; --border:#003b00; --l1:#003b00; --l2:#007a1f; --l3:#00c032; --l4:#00ff41; --tip-bg:#003b00; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: transparent; }
+    body { font-family: var(--font); color: var(--text); font-size: 12px; line-height: 1.4; }
+
+    .ghcg { padding: 12px 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+    .ghcg[data-transparent="true"] { background: transparent; border-color: transparent; padding: 0; }
+
+    .ghcg-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; font-size: 14px; }
+    .ghcg-header a { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; }
+    .ghcg-header a:hover, .ghcg-header a:focus-visible { color: var(--text); }
+    .ghcg-header img { width: 20px; height: 20px; border-radius: 50%; }
+
+    .ghcg-svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .ghcg-svg text { fill: var(--muted); font-family: var(--font); font-size: 9px; }
+    .ghcg-svg rect[data-level] { outline: none; }
+    .ghcg-svg rect[data-level]:hover, .ghcg-svg rect[data-level]:focus { stroke: var(--text); stroke-width: 1; }
+    .lv-NONE            { fill: var(--l0); }
+    .lv-FIRST_QUARTILE  { fill: var(--l1); }
+    .lv-SECOND_QUARTILE { fill: var(--l2); }
+    .lv-THIRD_QUARTILE  { fill: var(--l3); }
+    .lv-FOURTH_QUARTILE { fill: var(--l4); }
+
+    .ghcg-footer { display: flex; justify-content: flex-end; align-items: center; gap: 4px; margin-top: 6px; color: var(--muted); }
+    .ghcg-footer svg { display: block; }
+
+    .ghcg-tip {
+      position: fixed; z-index: 10; pointer-events: none; padding: 6px 10px; border-radius: 6px;
+      background: var(--tip-bg); color: #fff; font-size: 12px; white-space: nowrap;
+      transform: translate(-50%, calc(-100% - 8px)); opacity: 0; transition: opacity .1s;
+    }
+    .ghcg-tip[data-show="true"] { opacity: 1; }
+
+    .ghcg-state { display: flex; align-items: center; justify-content: center; min-height: 120px; color: var(--muted); text-align: center; }
+    .ghcg-skeleton { height: 96px; border-radius: 4px; background: var(--l0); animation: pulse 1.2s ease-in-out infinite alternate; }
+    @keyframes pulse { from { opacity: .4 } to { opacity: 1 } }
+    @media (prefers-reduced-motion: reduce) { .ghcg-skeleton { animation: none; } .ghcg-tip { transition: none; } }
+  </style>
+</head>
+<body>
+  <div class="ghcg" id="root" aria-live="polite">
+    <div class="ghcg-skeleton" aria-label="Loading contributions"></div>
+  </div>
+  <div class="ghcg-tip" id="tip" role="tooltip"></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    var DEFAULT_API = 'https://githubgraph.jigyansurout.com/api/ghcg/fetch-data';
+    var THEMES = ['default', 'void', 'slate', 'midnight', 'glacier', 'cyber'];
+    var LEVELS = ['NONE', 'FIRST_QUARTILE', 'SECOND_QUARTILE', 'THIRD_QUARTILE', 'FOURTH_QUARTILE'];
+    var DAY_LABELS = ['', 'Mon', '', 'Wed', '', 'Fri', ''];
+    var LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+
+    var CELL = 10, GAP = 3, STEP = CELL + GAP;
+    var LEFT = 28, TOP = 16;
+
+    var params = new URLSearchParams(location.search);
+    var login = (params.get('login') || params.get('user') || '').trim();
+    var theme = params.get('theme');
+    var flag = function (name, fallback) {
+      var v = params.get(name);
+      if (v === null) return fallback;
+      return !/^(0|false|no|off)$/i.test(v);
+    };
+    var opts = {
+      header: flag('header', true),
+      footer: flag('footer', true),
+      labels: flag('labels', true),
+      transparent: flag('transparent', false),
+      demo: flag('demo', false),
+      radius: Math.max(0, Math.min(5, Number(params.get('radius')) || 2)),
+      api: params.get('api') || DEFAULT_API,
+    };
+
+    var root = document.getElementById('root');
+    var tip = document.getElementById('tip');
+
+    if (theme && THEMES.indexOf(theme) !== -1) document.documentElement.dataset.theme = theme;
+    root.dataset.transparent = String(opts.transparent);
+
+    function el(tag, attrs, text) {
+      var node = document.createElement(tag);
+      for (var k in attrs) node.setAttribute(k, attrs[k]);
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function svgEl(tag, attrs, text) {
+      var node = document.createElementNS(SVG_NS, tag);
+      for (var k in attrs) node.setAttribute(k, attrs[k]);
+      if (text != null) node.textContent = text;
+      return node;
+    }
+
+    function showState(message) {
+      root.replaceChildren(el('div', { class: 'ghcg-state' }, message));
+      notifySize();
+    }
+
+    function formatDate(iso) {
+      var d = new Date(iso + 'T00:00:00');
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    function describe(day) {
+      var n = day.contributionCount;
+      return (n === 0 ? 'No' : n) + ' contribution' + (n === 1 ? '' : 's') + ' on ' + formatDate(day.date);
+    }
+
+    function render(user) {
+      var calendar = user.contributionsCollection.contributionCalendar;
+      var weeks = calendar.weeks;
+      var width = LEFT + weeks.length * STEP;
+      var height = TOP + 7 * STEP;
+
+      var frag = document.createDocumentFragment();
+
+      if (opts.header) {
+        var header = el('div', { class: 'ghcg-header' });
+        header.appendChild(el('span', {}, calendar.totalContributions.toLocaleString() + ' contributions in the last year'));
+        var link = el('a', { href: 'https://github.com/' + encodeURIComponent(login), target: '_blank', rel: 'noopener noreferrer' });
+        link.appendChild(document.createTextNode(login));
+        if (user.avatarUrl) link.appendChild(el('img', { src: user.avatarUrl, alt: '', width: '20', height: '20' }));
+        header.appendChild(link);
+        frag.appendChild(header);
+      }
+
+      var svg = svgEl('svg', {
+        class: 'ghcg-svg',
+        viewBox: (opts.labels ? 0 : LEFT) + ' ' + (opts.labels ? 0 : TOP) + ' ' + (opts.labels ? width : width - LEFT) + ' ' + (opts.labels ? height : height - TOP),
+        role: 'img',
+        'aria-label': calendar.totalContributions + ' GitHub contributions in the last year by ' + login,
+      });
+
+      if (opts.labels) {
+        var col = 0;
+        for (var m = 0; m < calendar.months.length; m++) {
+          var month = calendar.months[m];
+          if (month.totalWeeks >= 2) svg.appendChild(svgEl('text', { x: LEFT + col * STEP, y: 9 }, month.name));
+          col += month.totalWeeks;
+        }
+        for (var d = 0; d < 7; d++) {
+          if (DAY_LABELS[d]) svg.appendChild(svgEl('text', { x: 0, y: TOP + d * STEP + CELL - 1 }, DAY_LABELS[d]));
+        }
+      }
+
+      for (var w = 0; w < weeks.length; w++) {
+        var days = weeks[w].contributionDays;
+        for (var i = 0; i < days.length; i++) {
+          var day = days[i];
+          var rect = svgEl('rect', {
+            x: LEFT + w * STEP,
+            y: TOP + day.weekday * STEP,
+            width: CELL,
+            height: CELL,
+            rx: opts.radius,
+            ry: opts.radius,
+            class: 'lv-' + day.contributionLevel,
+            'data-level': day.contributionLevel,
+            'data-tip': describe(day),
+            tabindex: '-1',
+          });
+          rect.appendChild(svgEl('title', {}, describe(day)));
+          svg.appendChild(rect);
+        }
+      }
+      frag.appendChild(svg);
+
+      if (opts.footer) {
+        var footer = el('div', { class: 'ghcg-footer', 'aria-hidden': 'true' });
+        footer.appendChild(el('span', {}, 'Less'));
+        var legend = svgEl('svg', { width: LEVELS.length * STEP, height: CELL, viewBox: '0 0 ' + LEVELS.length * STEP + ' ' + CELL });
+        LEVELS.forEach(function (level, idx) {
+          legend.appendChild(svgEl('rect', { x: idx * STEP, y: 0, width: CELL, height: CELL, rx: opts.radius, class: 'lv-' + level }));
+        });
+        footer.appendChild(legend);
+        footer.appendChild(el('span', {}, 'More'));
+        frag.appendChild(footer);
+      }
+
+      root.replaceChildren(frag);
+      bindTooltip(svg);
+      notifySize();
+    }
+
+    function bindTooltip(svg) {
+      function show(target) {
+        var text = target.getAttribute && target.getAttribute('data-tip');
+        if (!text) return hide();
+        var box = target.getBoundingClientRect();
+        tip.textContent = text;
+        var half = tip.offsetWidth / 2 + 4;
+        var x = Math.min(Math.max(box.left + box.width / 2, half), window.innerWidth - half);
+        tip.style.left = x + 'px';
+        tip.style.top = Math.max(box.top, tip.offsetHeight + 8) + 'px';
+        tip.dataset.show = 'true';
+      }
+      function hide() { tip.dataset.show = 'false'; }
+      svg.addEventListener('pointerover', function (e) { show(e.target); });
+      svg.addEventListener('pointerleave', hide);
+      svg.addEventListener('focusin', function (e) { show(e.target); });
+      svg.addEventListener('focusout', hide);
+      window.addEventListener('scroll', hide, { passive: true });
+    }
+
+    var lastHeight = 0;
+    function notifySize() {
+      if (window.parent === window) return;
+      var h = Math.ceil(document.documentElement.getBoundingClientRect().height);
+      if (h === lastHeight) return;
+      lastHeight = h;
+      window.parent.postMessage({ type: 'ghcg:resize', height: h, login: login }, '*');
+    }
+    if ('ResizeObserver' in window) new ResizeObserver(notifySize).observe(document.body);
+    window.addEventListener('load', notifySize);
+
+    function sampleData() {
+      var weeks = [];
+      var end = new Date();
+      end.setHours(0, 0, 0, 0);
+      var start = new Date(end);
+      start.setDate(start.getDate() - 364 - start.getDay());
+      var total = 0;
+      var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      var months = [];
+      var seed = 7;
+      function rand() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+      for (var cur = new Date(start); cur <= end;) {
+        var week = { contributionDays: [] };
+        var mKey = monthNames[cur.getMonth()];
+        if (!months.length || months[months.length - 1].name !== mKey) months.push({ name: mKey, totalWeeks: 0 });
+        months[months.length - 1].totalWeeks++;
+        for (var d = 0; d < 7 && cur <= end; d++) {
+          var weekend = d === 0 || d === 6;
+          var r = rand();
+          var count = r < (weekend ? 0.6 : 0.25) ? 0 : Math.floor(rand() * (weekend ? 4 : 14));
+          total += count;
+          week.contributionDays.push({
+            date: cur.toISOString().slice(0, 10),
+            contributionCount: count,
+            contributionLevel: LEVELS[count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 10 ? 3 : 4],
+            weekday: d,
+          });
+          cur.setDate(cur.getDate() + 1);
+        }
+        weeks.push(week);
+      }
+      return { avatarUrl: '', contributionsCollection: { contributionCalendar: { totalContributions: total, months: months, weeks: weeks } } };
+    }
+
+    if (opts.demo) {
+      if (!login) login = 'octocat';
+      render(sampleData());
+      return;
+    }
+
+    if (!login) return showState('Add ?login=your-github-username to the embed URL.');
+    if (!LOGIN_RE.test(login)) return showState('"' + login + '" is not a valid GitHub username.');
+
+    var url;
+    try {
+      url = new URL(opts.api, location.href);
+      if (url.protocol !== 'https:' && url.hostname !== 'localhost') throw new Error('insecure');
+    } catch (e) {
+      return showState('Invalid api endpoint.');
+    }
+    url.searchParams.set('login', login);
+
+    fetch(url.toString(), { headers: { Accept: 'application/json' } })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          if (!res.ok || !body.user) throw new Error(res.status === 404 ? 'User "' + login + '" not found.' : (body.error || 'Could not load contributions.'));
+          return body.user;
+        });
+      })
+      .then(render)
+      .catch(function (err) { showState(err.message || 'Could not load contributions.'); });
+  })();
+  </script>
+</body>
+</html>
