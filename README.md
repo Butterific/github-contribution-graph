@@ -76,6 +76,44 @@ For production, pin a version:
 
 The browser bundle automatically renders an element with `id="gh"` and `data-login`.
 
+## Iframe Embed (no build step)
+
+`embed.html` is a self-contained page (inline CSS + JS, no dependencies) that renders the graph as a responsive SVG. Drop it into any app, CMS, or site builder:
+
+```html
+<iframe
+  src="https://githubgraph.jigyansurout.com/embed.html?login=octocat&theme=midnight"
+  title="GitHub contributions"
+  style="width:100%;max-width:860px;height:200px;border:0"
+  loading="lazy"
+></iframe>
+```
+
+| Param | Default | Description |
+| --- | --- | --- |
+| `login` | required | GitHub username |
+| `theme` | `default` | `default`, `void`, `slate`, `midnight`, `glacier`, `cyber` |
+| `header` | `1` | `0` hides the total and avatar |
+| `footer` | `1` | `0` hides the Less/More legend |
+| `labels` | `1` | `0` hides month and weekday labels |
+| `transparent` | `0` | `1` removes the card background and border |
+| `radius` | `2` | Cell corner radius in px (0-5) |
+| `api` | hosted endpoint | Custom data endpoint (HTTPS, returns `{ user }`, CORS enabled) |
+| `demo` | `0` | `1` renders generated sample data without a network request |
+
+The iframe posts `{ type: "ghcg:resize", height }` to its parent whenever its height changes, so you can auto-size it:
+
+```html
+<script>
+  window.addEventListener('message', (e) => {
+    if (e.data?.type !== 'ghcg:resize') return;
+    for (const f of document.querySelectorAll('iframe')) {
+      if (f.contentWindow === e.source) f.style.height = e.data.height + 'px';
+    }
+  });
+</script>
+```
+
 ## Data Attributes
 
 | Attribute | Default | Description |
